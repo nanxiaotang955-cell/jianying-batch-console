@@ -236,14 +236,9 @@ class Console:
         ids=self.checked or self.lib.get_children()
         value=simpledialog.askstring("核对集数","本次预计交付的集号范围，例如 47-60",parent=self.root)
         if value is None: return
-        import re
-        m=re.fullmatch(r"\s*(\d{1,4})\s*[-至–]\s*(\d{1,4})\s*",value)
-        if not m or int(m[1])>int(m[2]): raise ValueError("请输入有效范围，例如 47-60")
-        from collections import Counter
-        counts=Counter(self.rows[p][2] for p in ids)
-        expected=set(range(int(m[1]),int(m[2])+1))
-        def fmt(nums): return "、".join(map(str,sorted(nums))) or "无"
-        messagebox.showinfo("集数核对",f"参与核对 {len(ids)} 条\n缺集：{fmt(expected-counts.keys())}\n重集：{fmt(n for n in counts if n is not None and counts[n]>1)}\n范围外：{fmt(n for n in counts if n is not None and n not in expected)}\n集号待确认：{counts[None]} 条")
+        start,end=e.parse_episode_range(value)
+        report=e.audit_episodes((self.rows[p][2] for p in ids),start,end)
+        messagebox.showinfo("集数核对",e.format_audit(report))
 
     def enqueue(self,imported=""):
         if not self.checked: raise ValueError("先在草稿库勾选草稿")

@@ -1,3 +1,4 @@
+import argparse
 import csv
 import hashlib
 import json
@@ -6,7 +7,9 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 
@@ -63,6 +66,43 @@ def episode(name):
     for regex in (r"第\s*(\d{1,4})\s*[集话]", r"(?i)\bEP\s*0*(\d{1,4})\b", r"[·•]\s*(\d{1,4})$", r"^(\d{1,4})$"):
         if m := re.search(regex, name):
             return int(m[1])
+
+
+def parse_episode_range(text):
+    match = re.fullmatch(r"\s*(\d{1,4})\s*[-至–]\s*(\d{1,4})\s*", text or "")
+    if not match or int(match[1]) > int(match[2]):
+        raise ValueError("请输入有效范围，例如 47-60")
+    return int(match[1]), int(match[2])
+
+
+def audit_episodes(episodes, start, end):
+    counts = Counter(episodes)
+    known = {number for number in counts if number is not None}
+    expected = set(range(start, end + 1))
+    return {
+        "total": sum(counts.values()),
+        "missing": sorted(expected - known),
+        "duplicates": sorted(number for number in known if counts[number] > 1),
+        "outside": sorted(number for number in known if number not in expected),
+        "unconfirmed": counts[None],
+    }
+
+
+def format_audit(report):
+    def show(numbers):
+        return "、".join(str(number) for number in numbers) or "无"
+
+    return (
+        f"参与核对 {report['total']} 条\n"
+        f"缺集：{show(report['missing'])}\n"
+        f"重集：{show(report['duplicates'])}\n"
+        f"范围外：{show(report['outside'])}\n"
+        f"集号待确认：{report['unconfirmed']} 条"
+    )
+
+
+def audit_has_issues(report):
+    return bool(report["missing"] or report["duplicates"] or report["outside"] or report["unconfirmed"])
 
 
 def scan(root):
@@ -217,5 +257,68 @@ def manifest(db, target, ids):
             p = Path(t["dest"])
             srt = p.with_suffix(".srt")
             writer.writerow([t["series"],t["ep"],t["title"],p,srt if srt.exists() else "",t["seconds"],t["status"],t["detail"]])
+
+
+def _cell(value):
+    return str(value).replace("\t", " ").replace("\r", " ").replace("\n", " ")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="engine.py",
+        description="扫描剪映草稿目录并核对集数。只读取草稿名称，不启动剪映，不点击界面，不导出成片。",
+        epilog=(
+            "示例：py -3 engine.py \"草稿目录\" --range 1-12 --name 剧名\n"
+            "不加 --range 时只列出扫描结果，退出码为 0。\n"
+            "核对通过时退出码为 0。存在缺集、重集、范围外集号或无法识别的集号时退出码为 1。\n"
+            "目录或范围无效时退出码为 2。"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("root", help="剪映草稿根目录（每个草稿一个子文件夹）")
+    parser.add_argument("--range", dest="span", help="预计交付的集号范围，例如 1-12、47-60 或 47至60")
+    parser.add_argument("--name", default="", help="只保留草稿名称中包含这段文字的条目")
+    args = parser.parse_args(argv)
+    span = None
+    if args.span:
+        try:
+            span = parse_episode_range(args.span)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+    root = Path(args.root)
+    if not root.is_dir():
+        print("请提供存在的剪映草稿目录", file=sys.stderr)
+        return 2
+    try:
+        rows = scan(root)
+    except OSError as exc:
+        print(f"扫描失败：{exc}", file=sys.stderr)
+        return 2
+    needle = args.name.casefold()
+    if needle:
+        rows = [row for row in rows if needle in row[1].casefold()]
+    print("集号\t草稿名称\t目录")
+    for folder, name, number, _signature in rows:
+        shown = "—" if number is None else str(number)
+        print(f"{shown}\t{_cell(name)}\t{_cell(folder)}")
+    print(f"扫描到 {len(rows)} 个草稿")
+    if span is None:
+        return 0
+    report = audit_episodes([row[2] for row in rows], span[0], span[1])
+    print(format_audit(report))
+    return 1 if audit_has_issues(report) else 0
+
+
+if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8")
+        except (OSError, ValueError):
+            pass
+    sys.exit(main())
 
 
